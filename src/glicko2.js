@@ -93,3 +93,62 @@ function solveVolatility(phi, sigma, delta, v, tau) {
     return Math.exp(A / 2);
 }
 
+function updatePlayer(player, matches, tau = DEFAULT_TAU) {
+    const { mu, phi } = toGlicko2Scale(player.rating, player.rd);
+    const sigma = player.volatility;
+    
+    if (!matches || matches.length === 0) {
+        const phiStar = Math.sqrt(phi * phi + sigma * sigma);
+        const scaled = fromGlicko2Scale(mu, phiStar);
+        return {
+        rating: scaled.rating,
+        rd: Math.min(scaled.rd, DEFAULT_RD),
+        volatility: sigma,
+        };
+    }
+    
+    let vInv = 0;
+    for (const m of matches) {
+        const { mu: muJ, phi: phiJ } = toGlicko2Scale(m.opponentRating, m.opponentRd);
+        const gPhiJ = g(phiJ);
+        const eVal = E(mu, muJ, phiJ);
+        vInv += gPhiJ * gPhiJ * eVal * (1 - eVal);
+    }
+    const v = 1 / vInv;
+    
+    let deltaSum = 0;
+    for (const m of matches) {
+        const { mu: muJ, phi: phiJ } = toGlicko2Scale(m.opponentRating, m.opponentRd);
+        deltaSum += g(phiJ) * (m.score - E(mu, muJ, phiJ));
+    }
+    const delta = v * deltaSum;
+    
+    const sigmaPrime = solveVolatility(phi, sigma, delta, v, tau);
+    
+    const phiStar = Math.sqrt(phi * phi + sigmaPrime * sigmaPrime);
+    
+    const phiPrime = 1 / Math.sqrt(1 / (phiStar * phiStar) + 1 / v);
+    const muPrime = mu + phiPrime * phiPrime * deltaSum;
+    
+    const scaled = fromGlicko2Scale(muPrime, phiPrime);
+    
+    return {
+        rating: scaled.rating,
+        rd: Math.min(scaled.rd, DEFAULT_RD),
+        volatility: sigmaPrime,
+    };
+}
+    
+module.exports = {
+    updatePlayer,
+    toGlicko2Scale,
+    fromGlicko2Scale,
+    g,
+    E,
+    solveVolatility,
+    GLICKO2_SCALE,
+    DEFAULT_RATING,
+    DEFAULT_RD,
+    DEFAULT_VOLATILITY,
+    DEFAULT_TAU,
+};
