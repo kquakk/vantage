@@ -26,7 +26,7 @@ function fromGlicko2Scale(mu, phi) {
 
 /*
  * weights an opponent's influence by how certain we are of their
- * rating. A higher rd (uncertain) opponent moves you rating less.
+ * rating. A higher rd (uncertain) opponent moves you rating less.a
  */
 function g(phi) {
     return 1 / Math.sqrt(1 + (3 * phi * phi) / (Math.PI * Math.PI));
