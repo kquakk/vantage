@@ -151,4 +151,4 @@ module.exports = {
     DEFAULT_RD,
     DEFAULT_VOLATILITY,
     DEFAULT_TAU,
-};
+}
