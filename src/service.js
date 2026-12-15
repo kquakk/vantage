@@ -115,6 +115,7 @@ class VantageService {
   }) {
     if (type !== 'direct' && type !== 'open') throw badRequest('type must be "direct" or "open"');
     if (!FORMATS.includes(format)) throw badRequest(`format must be one of ${FORMATS.join(', ')}`);
+    playByDate = normaliseOptionalDate(playByDate, 'playByDate');
 
     const creator = this.store.require('players', creatorId);
     const course = this.store.require('courses', courseId);
@@ -527,7 +528,9 @@ class VantageService {
     }
 
     for (const match of this.store.find('matches', (m) => m.status === 'live')) {
-      const from = match.playByDate ?? match.createdAt;
+      // Never trust this to be a usable date: an unparseable one would make
+      // every comparison below false and void a live match on the next pass.
+      const from = parseableDate(match.playByDate) ?? match.createdAt;
       if (now < daysAfter(from, PLAY_WINDOW_DAYS)) continue;
       voided.push(this.voidMatch(match.id, 'never_played'));
     }
@@ -622,6 +625,23 @@ class VantageService {
 
 const hoursAfter = (iso, hours) => new Date(new Date(iso).getTime() + hours * 3600 * 1000);
 const daysAfter = (iso, days) => hoursAfter(iso, days * 24);
+
+// Returns the value only if it is a date we can actually do arithmetic on.
+const parseableDate = (iso) =>
+  typeof iso === 'string' && iso !== '' && !Number.isNaN(new Date(iso).getTime()) ? iso : null;
+
+/*
+ * Optional dates arrive from form tooling as empty strings as often as they
+ * arrive absent, and the two mean the same thing. Anything else that will not
+ * parse is a caller error worth surfacing now, rather than a silent Invalid
+ * Date that only shows up later as a wrongly voided match.
+ */
+function normaliseOptionalDate(value, field) {
+  if (value === null || value === undefined || value === '') return null;
+  const ok = parseableDate(value);
+  if (!ok) throw badRequest(`${field} must be an ISO date string`);
+  return ok;
+}
 
 function err(message, code, status) {
   const e = new Error(message);

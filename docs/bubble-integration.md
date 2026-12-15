@@ -55,159 +55,99 @@ stays clean.
 Install the **API Connector** plugin. Create **two** APIs so the two keys stay
 separate:
 
-| API name | Shared header | Used by |
+| API name | Authentication | Key name | Key value |
+| --- | --- | --- | --- |
+| `Vantage` | Private key in header | `x-api-key` | your `VANTAGE_API_KEY` |
+| `Vantage Admin` | Private key in header | `x-api-key` | your `VANTAGE_ADMIN_KEY` |
+
+> **Use "Private key in header", not "None or self-handled".** Bubble's manual
+> is explicit that under *None or self-handled* the stored values are exposed
+> to the client — "This includes values stored in headers, query strings, and
+> body fields, even ones marked *Private*. This applies whether the call is
+> used as *Data* or as an *Action*." A *Private* checkbox only protects a value
+> in a collection that already uses a secure authentication method, and shared
+> headers have no *Private* checkbox at all. *Private key in header* is the
+> method that actually keeps the key server-side.
+
+Set the authentication method on each API, then enter `x-api-key` as the key
+name and the secret as the key value. Do not also add it under **Shared
+headers** — the authentication method sends it for you.
+
+### Add the calls
+
+Each API has **Add another call**. Build each one from the tables below,
+replacing `BASE` with your Railway domain.
+
+Placeholder syntax differs by position, and Bubble creates the matching
+parameter row the moment you type one:
+
+| Where | Syntax | Example |
 | --- | --- | --- |
-| `Vantage` | `x-api-key: <VANTAGE_API_KEY>` | Player-facing workflows |
-| `Vantage Admin` | `x-api-key: <VANTAGE_ADMIN_KEY>` | Operator pages and scheduled jobs |
+| URL | `[square]` | `BASE/players/[player_id]` |
+| JSON body | `<angle>` | `{"displayName": "<display_name>"}` |
 
-On each API, set **Authentication: None or self-handled**, add the header
-under **Shared headers**, and tick **Private** so the key is stripped from
-anything sent to the browser.
+Bubble labels the body field *"Body (JSON object, use <> for dynamic values)"*.
 
-### Import the calls
+Three settings matter on every call:
 
-Each API has **Add another call → Import another call from cURL**. Paste one
-block at a time. Replace `BASE` with your Railway domain first — do it once
-with find-and-replace in a text editor, then paste each block.
+- **Use as** — `Data` for anything read into a page (repeating groups, text
+  elements); `Action` for anything a workflow triggers.
+- **Private** — **untick it on every parameter.** A private parameter is pinned
+  to the value stored in the connector and never appears as a workflow input,
+  which is the opposite of what these calls need. The API key is not a
+  parameter; it is handled by the *Private key in header* auth method.
+- **Value** — a sample, used only for initialization.
 
-`<angle_bracket>` tokens become Bubble parameters automatically. If one is
-missed, add it by hand under the call's parameters.
+Quoted tokens (`"<display_name>"`) send strings. Unquoted tokens
+(`<total_par>`) send raw, so the value must be numeric — and must never be
+left blank, or the body stops being valid JSON and the call 400s.
 
-Two settings matter on every call:
+#### `Vantage` collection — player key
 
-- **Use as** — `Data` for anything you read into a page (repeating groups,
-  text elements); `Action` for anything triggered by a workflow step.
-- **Data type** — `JSON`.
+| Name | Use as | Method | Path | Body |
+| --- | --- | --- | --- | --- |
+| Wager Quote | Data | GET | `/wager/quote?amountCents=[amount_cents]` | — |
+| Create Player | Action | POST | `/players` | `{"displayName": "<display_name>"}` |
+| Get Player | Data | GET | `/players/[player_id]` | — |
+| Verify Player | Action | POST | `/players/[player_id]/verify` | `{"stripeAccountId": "<stripe_account_id>"}` |
+| List Courses | Data | GET | `/courses` | — |
+| Create Course | Action | POST | `/courses` | `{"name": "<name>", "totalPar": <total_par>, "placeId": "<place_id>"}` |
+| Preview Pairing | Data | POST | `/matchmaking/preview` | `{"playerAId": "<player_a_id>", "playerBId": "<player_b_id>", "format": "<format>"}` |
+| Create Direct Challenge | Action | POST | `/challenges` | `{"creatorId": "<creator_id>", "type": "direct", "opponentId": "<opponent_id>", "courseId": "<course_id>", "wagerAmountCents": <wager_amount_cents>, "format": "<format>"}` |
+| Create Open Challenge | Action | POST | `/challenges` | `{"creatorId": "<creator_id>", "type": "open", "courseId": "<course_id>", "wagerAmountCents": <wager_amount_cents>, "format": "<format>"}` |
+| Challenge Feed | Data | GET | `/challenges?playerId=[player_id]` | — |
+| Accept Challenge | Action | POST | `/challenges/[challenge_id]/accept` | `{"playerId": "<player_id>"}` |
+| Cancel Challenge | Action | POST | `/challenges/[challenge_id]/cancel` | `{"playerId": "<player_id>"}` |
+| Get Match | Data | GET | `/matches/[match_id]` | — |
+| Fund Match | Action | POST | `/matches/[match_id]/fund` | `{"playerId": "<player_id>", "paymentIntentId": "<payment_intent_id>"}` |
+| Submit Scorecard | Action | POST | `/matches/[match_id]/scorecard` | `{"playerId": "<player_id>", "grossTotal": <gross_total>, "opponentGrossTotal": <opponent_gross_total>, "photoUrl": "<photo_url>"}` |
+| Dispute Match | Action | POST | `/matches/[match_id]/dispute` | `{"playerId": "<player_id>", "note": "<note>"}` |
 
-Quoted tokens (`"<display_name>"`) are sent as strings. Unquoted tokens
-(`<total_par>`) are sent raw, so pass a number.
+Direct and open challenges are **two separate calls** on purpose. One call with
+an optional `opponentId` would send `"opponentId": ""` on an open challenge,
+and a blank unquoted token would break the JSON outright. Two calls avoids both.
 
-#### `Vantage` API — player key
+`playByDate`, `lat`, `lng` and `email` are all optional on the service and are
+left out above. Add them to a body only once you are actually capturing them,
+for the same reason.
 
-```bash
-# Create Player  ·  Use as: Action
-curl -X POST "BASE/players" -H "Content-Type: application/json" \
-  -d '{"displayName":"<display_name>","email":"<email>"}'
-```
+#### `Vantage Admin` collection — admin key
 
-```bash
-# Get Player  ·  Use as: Data
-curl "BASE/players/<player_id>"
-```
+| Name | Use as | Method | Path | Body |
+| --- | --- | --- | --- | --- |
+| Open Flags | Data | GET | `/flags` | — |
+| Audit Trail | Data | GET | `/audit/[subject_id]` | — |
+| Resolve Dispute | Action | POST | `/matches/[match_id]/resolve` | `{"grossScores": {"<player_a_id>": <player_a_gross>, "<player_b_id>": <player_b_gross>}, "note": "<note>"}` |
+| Void Match | Action | POST | `/matches/[match_id]/void` | `{"reason": "<reason>"}` |
+| Suspend Player | Action | POST | `/players/[player_id]/suspend` | `{"reason": "<reason>"}` |
+| Run Housekeeping | Action | POST | `/housekeeping` | `{}` |
+| Release Payouts | Action | POST | `/payouts/release` | `{}` |
+| Run Rating Period | Action | POST | `/rating-periods` | `{}` |
 
-```bash
-# Verify Player  ·  Use as: Action   (called from the Stripe Identity webhook)
-curl -X POST "BASE/players/<player_id>/verify" -H "Content-Type: application/json" \
-  -d '{"stripeAccountId":"<stripe_account_id>"}'
-```
+`Resolve Dispute` is the fiddliest: the player ids are object *keys*, not
+values. Bubble substitutes placeholders as plain text, so this works, but
+check the initialized body carefully.
 
-```bash
-# List Courses  ·  Use as: Data
-curl "BASE/courses"
-```
-
-```bash
-# Create Course  ·  Use as: Action   (after a Google Places pick)
-curl -X POST "BASE/courses" -H "Content-Type: application/json" \
-  -d '{"name":"<name>","totalPar":<total_par>,"placeId":"<place_id>","lat":<lat>,"lng":<lng>}'
-```
-
-```bash
-# Preview Pairing  ·  Use as: Data   (strokes + odds shown before accepting)
-curl -X POST "BASE/matchmaking/preview" -H "Content-Type: application/json" \
-  -d '{"playerAId":"<player_a_id>","playerBId":"<player_b_id>","format":"<format>"}'
-```
-
-```bash
-# Wager Quote  ·  Use as: Data
-curl "BASE/wager/quote?amountCents=<amount_cents>"
-```
-
-```bash
-# Create Challenge  ·  Use as: Action
-curl -X POST "BASE/challenges" -H "Content-Type: application/json" \
-  -d '{"creatorId":"<creator_id>","type":"<type>","opponentId":"<opponent_id>","courseId":"<course_id>","playByDate":"<play_by_date>","wagerAmountCents":<wager_amount_cents>,"format":"<format>"}'
-```
-
-```bash
-# Challenge Feed  ·  Use as: Data   (direct invitations + open board, fairest first)
-curl "BASE/challenges?playerId=<player_id>"
-```
-
-```bash
-# Accept Challenge  ·  Use as: Action
-curl -X POST "BASE/challenges/<challenge_id>/accept" -H "Content-Type: application/json" \
-  -d '{"playerId":"<player_id>"}'
-```
-
-```bash
-# Cancel Challenge  ·  Use as: Action
-curl -X POST "BASE/challenges/<challenge_id>/cancel" -H "Content-Type: application/json" \
-  -d '{"playerId":"<player_id>"}'
-```
-
-```bash
-# Get Match  ·  Use as: Data
-curl "BASE/matches/<match_id>"
-```
-
-```bash
-# Fund Match  ·  Use as: Action   (called from the Stripe payment webhook)
-curl -X POST "BASE/matches/<match_id>/fund" -H "Content-Type: application/json" \
-  -d '{"playerId":"<player_id>","paymentIntentId":"<payment_intent_id>"}'
-```
-
-```bash
-# Submit Scorecard  ·  Use as: Action
-curl -X POST "BASE/matches/<match_id>/scorecard" -H "Content-Type: application/json" \
-  -d '{"playerId":"<player_id>","grossTotal":<gross_total>,"opponentGrossTotal":<opponent_gross_total>,"photoUrl":"<photo_url>"}'
-```
-
-```bash
-# Dispute Match  ·  Use as: Action
-curl -X POST "BASE/matches/<match_id>/dispute" -H "Content-Type: application/json" \
-  -d '{"playerId":"<player_id>","note":"<note>"}'
-```
-
-#### `Vantage Admin` API — admin key
-
-```bash
-# Open Flags  ·  Use as: Data   (operator queue)
-curl "BASE/flags"
-```
-
-```bash
-# Audit Trail  ·  Use as: Data
-curl "BASE/audit/<subject_id>"
-```
-
-```bash
-# Resolve Dispute  ·  Use as: Action   (grossScores keyed by player id; omit to void + refund)
-curl -X POST "BASE/matches/<match_id>/resolve" -H "Content-Type: application/json" \
-  -d '{"grossScores":{"<player_a_id>":<player_a_gross>,"<player_b_id>":<player_b_gross>},"note":"<note>"}'
-```
-
-```bash
-# Void Match  ·  Use as: Action
-curl -X POST "BASE/matches/<match_id>/void" -H "Content-Type: application/json" \
-  -d '{"reason":"<reason>"}'
-```
-
-```bash
-# Suspend Player  ·  Use as: Action
-curl -X POST "BASE/players/<player_id>/suspend" -H "Content-Type: application/json" \
-  -d '{"reason":"<reason>"}'
-```
-
-```bash
-# Release Payouts  ·  Use as: Action   (hourly scheduled job)
-curl -X POST "BASE/payouts/release" -H "Content-Type: application/json" -d '{}'
-```
-
-```bash
-# Run Rating Period  ·  Use as: Action   (weekly scheduled job)
-curl -X POST "BASE/rating-periods" -H "Content-Type: application/json" -d '{}'
-```
 
 ### Initialising
 
@@ -218,13 +158,23 @@ order against staging, carrying ids forward:
 1. Create Player (twice — you need two) → Verify Player on both
 2. Create Course
 3. Wager Quote, Preview Pairing
-4. Create Challenge → Challenge Feed → Accept Challenge
+4. Create Direct Challenge → Challenge Feed → Accept Challenge
 5. Fund Match (both players, any string for `payment_intent_id`) → Get Match
 6. Submit Scorecard (both players, agreeing totals)
 7. Run Rating Period, Release Payouts, Open Flags, Audit Trail
 
-After initialising, check the detected types — Bubble sometimes types
-`rating` as text. Correct it to number in the call's response mapping.
+Each step needs ids from the one before it, so keep the responses to hand.
+Several calls cannot be initialised until a match exists, which is why the
+order matters more than it looks.
+
+Check the detected types afterwards. Set anything ending in `At` — `createdAt`,
+`expiresAt`, `settledAt`, `holdExpiresAt`, `submittedAt` — to **date** rather
+than text, so it can be sorted and formatted. Confirm `rating`, `rd`,
+`volatility` and the `...Cents` fields came through as **number**.
+
+A field that was `null` in the sample response shows as "no sample data" and
+Bubble may not expose it later. If you need such a field, re-initialise with a
+response where it has a real value.
 
 ---
 
@@ -321,10 +271,27 @@ The response's `status` tells you what to show:
 
 ### Scheduled jobs (Backend workflows → Schedule API workflow, recurring)
 
-**Hourly — `release_payouts`**
+**Hourly — `housekeeping`**
 
-1. **Vantage Admin – Release Payouts**.
-2. For each entry in `released`, for each entry in its `payout.transfers`:
+Use **Run Housekeeping**, not **Release Payouts**. One call does four things
+in order: expires challenges nobody answered, unsticks abandoned matches,
+releases anything whose hold has lapsed, and hands back the plans for all of
+it. Do not schedule both — see the gotcha below.
+
+The response:
+
+```json
+{
+  "ranAt": "2026-04-20T08:00:00.000Z",
+  "expiredChallenges": ["chl_..."],
+  "abandoned": { "cancelled": [], "voided": [], "disputed": [] },
+  "payouts": { "released": [], "held": [] }
+}
+```
+
+1. **Vantage Admin – Run Housekeeping**.
+2. For each entry in `payouts.released`, for each entry in its
+   `payout.transfers`:
    look up the user by `playerId`, then create a Stripe **Transfer** to their
    `stripe_account_id` for `amountCents` (USD, cents). The official Stripe
    plugin does not cover Connect transfers well; the reliable route is an API
@@ -338,12 +305,21 @@ The response's `status` tells you what to show:
      -d "destination=<stripe_account_id>" -d "transfer_group=<match_id>"
    ```
 
-3. `held` lists matches still inside the hold or awaiting a `review` flag —
-   nothing to do with those.
+3. `payouts.held` lists matches still inside the hold or waiting on a flag
+   that holds funds — nothing to do with those. Each carries a `reason`.
+4. For each entry in `abandoned.cancelled` and `abandoned.voided`, issue a
+   Stripe **Refund** on each `payout.transfers` entry's original PaymentIntent
+   rather than a Transfer. A match that was never funded has `payout: null` —
+   skip it.
+5. For each entry in `abandoned.disputed`, push both players and add the match
+   to the operator queue. No money moves: the opponent went silent for seven
+   days after a single card was submitted, and auto-awarding the pot to
+   whoever filed first would be trivially gameable. A human decides.
+6. For each id in `expiredChallenges`, mark the Bubble challenge record
+   expired so the feed stops showing it.
 
 A `push_refund` transfer means the match was a push; refund each stake with a
-Stripe **Refund** on the original PaymentIntent instead of a Transfer. The
-same applies to any `refund` plan from a voided match.
+Stripe **Refund** on the original PaymentIntent instead of a Transfer.
 
 **Weekly — `close_rating_period`**
 
@@ -373,6 +349,10 @@ An admin-only page with:
   or `play_by_date`, delete it from the call's body rather than leaving it
   blank — every field except the obvious ids and amounts is optional.
 - **Bubble file URLs need `https:` prepended.**
+- **Blank optional dates are safe now, but send them deliberately.** `play_by_date`
+  may be left blank — the service stores a blank as "not set". Anything that is
+  not an ISO date (`next Saturday`) is refused with a 400, so bind that field
+  to a date picker, never a free-text input.
 - **`opponentId` on an open challenge.** Bubble sends an empty string when a
   parameter is blank; the service treats a missing `opponentId` on `type:
   "open"` as expected, but for `type: "direct"` it must be a real id.
@@ -382,3 +362,20 @@ An admin-only page with:
   treat the rest as bugs to log.
 - **Rating in Bubble is a cache.** The number of record is the service's; if
   they disagree, the service is right.
+- **Never put the admin key anywhere a player can reach.** Operator pages must
+  be behind a role check, and the `Vantage Admin` collection should only be
+  used from backend workflows and admin-only pages. Bubble also warns that the
+  API *name* ends up in client-side code, so keep secrets out of names too.
+- **Never schedule `Release Payouts` alongside `Run Housekeeping`.** Housekeeping
+  already releases payouts, and releasing is what moves a match out of
+  `settled`. Whichever runs second returns `released: []`, so if that one is
+  the workflow carrying your Stripe transfer steps, the service records the
+  money as paid out and nothing is ever sent. Pick one. `Release Payouts` is
+  kept for manual operator use after clearing a flag.
+- **Rate limiting.** 120 requests a minute per key, fixed window. Over it you
+  get `429 RATE_LIMITED` with a `retry-after` header. A repeating group that
+  calls a Data endpoint per row will hit this; fetch a list once and filter
+  client-side instead. `/health` is exempt.
+- **Rotate the keys if they were ever configured under *None or self-handled*.**
+  Change `VANTAGE_API_KEY` / `VANTAGE_ADMIN_KEY` in Railway and update both
+  collections; the old values should be treated as public.

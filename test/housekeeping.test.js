@@ -309,3 +309,74 @@ test('no temp file is left behind after a save', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/*
+ * Form tooling sends "" for an optional date far more often than it omits the
+ * field. `??` does not catch an empty string, so it used to reach the sweep,
+ * where new Date("") is Invalid Date and every comparison against it is false
+ * — which voided a perfectly live match and refunded both stakes.
+ */
+test('a blank playByDate does not void a live match', () => {
+  const { service, verifiedPlayer, course, advanceHours } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const c = course();
+
+  const ch = service.createChallenge({
+    creatorId: a.id,
+    type: 'direct',
+    opponentId: b.id,
+    courseId: c.id,
+    wagerAmountCents: 1000,
+    playByDate: '',
+  });
+  assert.equal(service.store.require('challenges', ch.id).playByDate, null, 'blank is stored as absent');
+
+  const match = service.acceptChallenge(ch.id, b.id);
+  service.fundMatch(match.id, a.id, { paymentIntentId: 'pi_a' });
+  service.fundMatch(match.id, b.id, { paymentIntentId: 'pi_b' });
+
+  advanceHours(24);
+  assert.deepEqual(service.sweepAbandonedMatches().voided, []);
+  assert.equal(service.store.require('matches', match.id).status, 'live');
+});
+
+test('a playByDate that is not a date is refused up front', () => {
+  const { service, verifiedPlayer, course } = setup();
+  const a = verifiedPlayer('Ada');
+  const c = course();
+
+  assert.throws(
+    () =>
+      service.createChallenge({
+        creatorId: a.id,
+        type: 'open',
+        courseId: c.id,
+        wagerAmountCents: 1000,
+        playByDate: 'next Saturday',
+      }),
+    /playByDate must be an ISO date string/
+  );
+});
+
+test('a match whose stored playByDate is unusable falls back to its creation date', () => {
+  const { service, verifiedPlayer, course, acceptedMatch, advanceHours } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const c = course();
+
+  const match = acceptedMatch(a, b, c.id);
+  service.fundMatch(match.id, a.id, { paymentIntentId: 'pi_a' });
+  service.fundMatch(match.id, b.id, { paymentIntentId: 'pi_b' });
+
+  // Simulate a record written before the boundary check existed.
+  const stored = service.store.require('matches', match.id);
+  stored.playByDate = '';
+  service.store.put('matches', stored);
+
+  advanceHours(24);
+  assert.deepEqual(service.sweepAbandonedMatches().voided, [], 'still inside the play window');
+
+  advanceHours(PLAY_WINDOW_DAYS * 24 + 1);
+  assert.equal(service.sweepAbandonedMatches().voided.length, 1, 'and still voids once genuinely stale');
+});
