@@ -25,7 +25,10 @@ persistent volumes, which you need (see the warning below).
      `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
    - `VANTAGE_ADMIN_KEY` — a different long random string.
    - `VANTAGE_DATA_FILE` = `/data/vantage.json`
-3. **Volume** — add one and mount it at `/data`.
+3. **Volume** — add one and mount it at `/data`. This is the only thing that
+   makes data survive a deploy. The `Dockerfile` intentionally contains no
+   `VOLUME` instruction — Railway fails the build at validation if it finds
+   one — so the mount must be attached here in the service settings.
 4. **Settings → Networking** — generate a public domain. Note it; it is the
    base URL for every call below.
 5. Check it: open `https://YOUR-DOMAIN/health` in a browser. You should see
