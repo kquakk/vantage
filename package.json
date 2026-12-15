@@ -1,0 +1,17 @@
+{
+  "name": "vantage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rating, matchmaking, escrow and integrity service for Vantage — skill-based real-money golf competitions",
+  "main": "api/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node api/server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "seed": "node scripts/seed.js",
+    "rating-period": "node scripts/run-rating-period.js"
+  },
+  "license": "UNLICENSED"
+}

@@ -24,4 +24,12 @@ hs_err_pid*
 replay_pid*
 
 #env
-.env.example
+# .env.example is committed on purpose; the real .env must never be.
+.env
+.env.local
+
+#node
+node_modules/
+
+#local store
+data/
