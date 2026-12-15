@@ -140,6 +140,11 @@ is what a chargeback dispute is fought with.
 `x-api-key` on every route except `/health`. Player routes take
 `VANTAGE_API_KEY`; operator routes take `VANTAGE_ADMIN_KEY`.
 
+Requests are rate limited to 120 per minute in a fixed window, bucketed by
+hashed API key and falling back to client IP when no key is presented. Over the
+limit returns `429 RATE_LIMITED` with a `retry-after` header. `/health` is
+exempt from both auth and the limiter, so platform health checks never trip it.
+
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness, offered tiers |
@@ -162,23 +167,62 @@ is what a chargeback dispute is fought with.
 | `POST` | `/payouts/release` | **Admin.** Sweep matches past the hold |
 | `GET` `POST` | `/rating-periods` | **Admin.** Close a period / list history |
 | `GET` | `/flags` | **Admin.** Operator queue |
+| `POST` | `/housekeeping` | **Admin.** Expire stale challenges, sweep abandoned matches |
 | `GET` | `/audit/:subject` | **Admin.** Audit trail for a player or match |
 
 Errors return `{ error, code }` with a meaningful status: `403 NOT_ELIGIBLE`,
-`422 LIMIT_EXCEEDED`, `409 ILLEGAL_TRANSITION`, `404 NOT_FOUND`.
+`422 LIMIT_EXCEEDED`, `409 ILLEGAL_TRANSITION`, `404 NOT_FOUND`,
+`429 RATE_LIMITED`.
 
 ## Scheduled work
 
-```bash
-npm run rating-period    # weekly — close the period, update ratings
-```
+Two jobs. Neither is driven by a user request, so if the scheduler stops,
+money sits in escrow rather than moving incorrectly.
+
+**Hourly — housekeeping.**
 
 ```bash
-curl -X POST $HOST/payouts/release -H "x-api-key: $VANTAGE_ADMIN_KEY"
+curl -X POST $HOST/housekeeping -H "x-api-key: $VANTAGE_ADMIN_KEY"
 ```
 
-Run the payout sweep hourly. It releases every settled match whose 48-hour
-chargeback hold has lapsed and which carries no `review` flag.
+Expires challenges nobody answered inside 72 hours, sweeps matches that
+stalled, then releases every settled match whose 48-hour chargeback hold has
+lapsed and which carries no flag that holds funds. Informational flags do not
+block a release.
+
+The response carries whole match objects, because each transition attaches a
+`payout` plan the caller still has to execute — refunds for a cancelled or
+voided match, transfers for a released one — and this is the only time that
+plan is handed out. Releasing is what moves a match out of `settled`, so a
+follow-up `/payouts/release` finds nothing. **Do not schedule both.**
+`/payouts/release` exists for manual operator use after clearing a flag.
+
+Abandonment is deliberately resolved three ways:
+
+| Situation | Outcome |
+| --- | --- |
+| Never funded inside 24h | Cancelled; whichever stake arrived is refunded |
+| Funded but unplayed after 14 days | Voided; both stakes refunded |
+| One card in, the other silent 7 days | **Disputed**, not auto-awarded |
+
+The third case is the one that matters. Handing the pot to whoever submitted
+first would be trivially gameable — report a win, wait out the clock, collect.
+It goes to a human instead.
+
+**Weekly — close the rating period.**
+
+```bash
+npm run rating-period
+```
+
+Glicko-2 is a batch algorithm: ratings are only correct when every result in
+the period is evaluated against the ratings held at period start. Do not run
+this per match.
+
+**Backups.** `npm run housekeeping` runs the sweep locally and writes a
+timestamped snapshot to `data/backups/` first, keeping the last 48. The JSON
+store writes atomically — temp file, then rename — so a crash mid-write cannot
+truncate it. This is a stopgap; see *Not in scope here*.
 
 ## Layout
 
@@ -194,7 +238,10 @@ chargeback hold has lapsed and which carries no `review` flag.
 | `src/integrity.js` | Screening and flags |
 | `src/service.js` | Use cases and the audit trail |
 | `src/store.js` | JSON document store — swap this one file for Postgres |
-| `api/server.js` | HTTP layer |
+| `api/server.js` | HTTP layer, auth and rate limiting |
+| `scripts/seed.js` | Deterministic demo data, five simulated weeks |
+| `scripts/run-rating-period.js` | Weekly period close |
+| `scripts/run-housekeeping.js` | Snapshot, then expire and sweep |
 
 ## Not in scope here
 

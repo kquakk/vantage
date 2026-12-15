@@ -11,7 +11,8 @@
     "start": "node api/server.js",
     "test": "node --test \"test/*.test.js\"",
     "seed": "node scripts/seed.js",
-    "rating-period": "node scripts/run-rating-period.js"
+    "rating-period": "node scripts/run-rating-period.js",
+    "housekeeping": "node scripts/run-housekeeping.js"
   },
   "license": "UNLICENSED"
 }

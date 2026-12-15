@@ -71,10 +71,27 @@ class Store {
     return record;
   }
 
+  /*
+   * Written to a sibling temp file and renamed, because rename is atomic on
+   * both NTFS and ext4. A crash mid-write would otherwise leave a truncated
+   * JSON file and take every player, match and escrow record with it.
+   */
   save() {
     if (!this.filePath) return;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2));
+    const temp = `${this.filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(this.data, null, 2));
+    fs.renameSync(temp, this.filePath);
+  }
+
+  /*
+   * Point-in-time copy for backups. The volume is the only place this data
+   * exists, so a snapshot before each rating period is cheap insurance.
+   */
+  snapshot(destination) {
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, JSON.stringify(this.data, null, 2));
+    return destination;
   }
 }
 

@@ -30,7 +30,12 @@ function validateSubmission(submission) {
   }
 }
 
-function applySubmission(match, submission) {
+/*
+ * `submittedAt` is injected rather than read from the clock here, so it comes
+ * from the same source as every other timestamp on the match. The submission
+ * window sweep compares against it, and the two must not drift apart.
+ */
+function applySubmission(match, submission, submittedAt = new Date().toISOString()) {
   validateSubmission(submission);
 
   const { playerId } = submission;
@@ -49,7 +54,7 @@ function applySubmission(match, submission) {
     opponentGrossTotal: submission.opponentGrossTotal,
     holes: submission.holes ?? null,
     photoUrl: submission.photoUrl,
-    submittedAt: new Date().toISOString(),
+    submittedAt,
   };
   return match;
 }

@@ -10,7 +10,41 @@ const { quote, TIERS_CENTS, maxWagerFor } = require('../src/wager');
 
 const MAX_BODY_BYTES = 1_000_000;
 
-function createApp({ service, apiKey, adminKey }) {
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 120;
+
+/*
+ * Fixed-window counter, in memory. Single-process only — which matches the
+ * store, so it is not the thing that breaks first when this scales out. It
+ * exists to blunt runaway retries and casual scraping, not to stop a
+ * determined attacker.
+ */
+function createRateLimiter({ windowMs = RATE_LIMIT_WINDOW_MS, max = RATE_LIMIT_MAX_REQUESTS } = {}) {
+  const windows = new Map();
+
+  return function check(key, now = Date.now()) {
+    const existing = windows.get(key);
+
+    if (!existing || now >= existing.resetAt) {
+      windows.set(key, { count: 1, resetAt: now + windowMs });
+      // Drop windows that have aged out so the map cannot grow without bound.
+      if (windows.size > 10_000) {
+        for (const [k, v] of windows) if (now >= v.resetAt) windows.delete(k);
+      }
+      return { allowed: true, remaining: max - 1, resetAt: now + windowMs };
+    }
+
+    existing.count += 1;
+    return {
+      allowed: existing.count <= max,
+      remaining: Math.max(0, max - existing.count),
+      resetAt: existing.resetAt,
+      retryAfterSeconds: Math.ceil((existing.resetAt - now) / 1000),
+    };
+  };
+}
+
+function createApp({ service, apiKey, adminKey, rateLimit = createRateLimiter() }) {
   const routes = [];
   const route = (method, pattern, handler, opts = {}) =>
     routes.push({
@@ -66,6 +100,7 @@ function createApp({ service, apiKey, adminKey }) {
   route('POST', '/matches/:id/resolve', (ctx) => service.resolveDispute(ctx.params.id, ctx.body), { admin: true });
   route('POST', '/matches/:id/void', (ctx) => service.voidMatch(ctx.params.id, ctx.body.reason), { admin: true });
   route('POST', '/payouts/release', (ctx) => service.releasePayouts(ctx.body ?? {}), { admin: true });
+  route('POST', '/housekeeping', () => service.runHousekeeping(), { admin: true });
   route('POST', '/rating-periods', (ctx) => runPeriod(service.store, ctx.body ?? {}), { admin: true });
   route('GET', '/rating-periods', () => service.store.all('ratingPeriods'), { admin: true });
   route('GET', '/flags', () => service.openFlags(), { admin: true });
@@ -77,6 +112,17 @@ function createApp({ service, apiKey, adminKey }) {
       const match = routes.find((r) => r.method === req.method && r.regex.test(url.pathname));
 
       if (!match) return send(res, 404, { error: 'Not found', code: 'NOT_FOUND' });
+
+      if (!match.open) {
+        const verdict = rateLimit(clientKey(req));
+        if (!verdict.allowed) {
+          res.setHeader('retry-after', String(verdict.retryAfterSeconds));
+          return send(res, 429, {
+            error: `Rate limit exceeded; retry in ${verdict.retryAfterSeconds}s`,
+            code: 'RATE_LIMITED',
+          });
+        }
+      }
 
       const required = match.open ? null : match.admin ? adminKey : apiKey;
       if (required && !authorised(req, required)) {
@@ -109,6 +155,7 @@ const STATUS_BY_CODE = {
   CHALLENGE_EXPIRED: 409,
   OUTSIDE_BAND: 409,
   ALREADY_SUBMITTED: 409,
+  RATE_LIMITED: 429,
 };
 
 /*
@@ -123,6 +170,18 @@ function compile(pattern) {
     })}/?$`
   );
   return { regex, keys };
+}
+
+/*
+ * Bubble calls from a handful of server IPs with one shared key, so the key is
+ * the useful bucket. The socket address is only a fallback for unkeyed traffic.
+ */
+function clientKey(req) {
+  const presented = req.headers['x-api-key'];
+  if (typeof presented === 'string' && presented.length > 0) {
+    return `key:${crypto.createHash('sha256').update(presented).digest('hex').slice(0, 16)}`;
+  }
+  return `ip:${req.socket.remoteAddress ?? 'unknown'}`;
 }
 
 function authorised(req, expected) {
@@ -172,7 +231,7 @@ function badRequest(message) {
   return e;
 }
 
-module.exports = { createApp };
+module.exports = { createApp, createRateLimiter, RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_MS };
 
 if (require.main === module) {
   const port = Number(process.env.PORT ?? 3000);

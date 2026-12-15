@@ -15,6 +15,15 @@ const { screenPairing, screenSettlement, holdsFunds } = require('./integrity');
 
 const CHALLENGE_TTL_HOURS = 72;
 
+// How long an accepted match may sit waiting for both stakes.
+const FUNDING_WINDOW_HOURS = 24;
+
+// How long a funded match may go unplayed before the stakes go back.
+const PLAY_WINDOW_DAYS = 14;
+
+// How long the second player has to submit once the first one has.
+const SUBMISSION_WINDOW_DAYS = 7;
+
 class VantageService {
   constructor({ store = new Store(), now = () => new Date() } = {}) {
     this.store = store;
@@ -273,15 +282,28 @@ class VantageService {
   /*
    * Records one player's stake as held. The Stripe PaymentIntent is authorised
    * and captured upstream; we only ever store its id, never card data.
+   *
+   * Idempotent on paymentIntentId, because Stripe redelivers a webhook until
+   * it gets a 2xx. Replaying the same intent returns the match unchanged
+   * rather than erroring, which would otherwise leave the endpoint retrying
+   * forever and eventually disabled.
    */
   fundMatch(matchId, playerId, { paymentIntentId }) {
     if (!paymentIntentId) throw badRequest('paymentIntentId is required');
     const match = this.store.require('matches', matchId);
-    if (match.status !== 'pending_funding') throw conflict(`Match is ${match.status}, not awaiting funding`);
     if (playerId !== match.playerAId && playerId !== match.playerBId) {
       throw forbidden(`Player ${playerId} is not in match ${matchId}`);
     }
-    if (match.escrow.legs[playerId]) throw conflict(`Player ${playerId} has already funded this match`);
+
+    const existing = match.escrow.legs[playerId];
+    if (existing) {
+      if (existing.paymentIntentId === paymentIntentId) return match;
+      throw conflict(
+        `Player ${playerId} already funded match ${matchId} with a different payment intent`
+      );
+    }
+
+    if (match.status !== 'pending_funding') throw conflict(`Match is ${match.status}, not awaiting funding`);
 
     match.escrow.legs[playerId] = {
       paymentIntentId,
@@ -324,7 +346,7 @@ class VantageService {
       throw conflict(`Match is ${match.status}; scores cannot be submitted`);
     }
 
-    applySubmission(match, submission);
+    applySubmission(match, submission, this.nowIso());
     if (match.status === 'live') {
       assertTransition(match.status, 'awaiting_review');
       match.status = 'awaiting_review';
@@ -466,6 +488,92 @@ class VantageService {
     return { released, held };
   }
 
+  // -------------------------------------------------------------- housekeeping
+
+  /*
+   * Challenges expire by time, but nothing notices until someone tries to
+   * accept one. This closes them out so the status reflects reality.
+   */
+  expireChallenges() {
+    const expired = [];
+    for (const challenge of this.store.find('challenges', (c) => c.status === 'open')) {
+      if (!this.isExpired(challenge)) continue;
+      challenge.status = 'expired';
+      this.store.put('challenges', challenge);
+      this.audit({ action: 'challenge.expired', subject: challenge.id });
+      expired.push(challenge);
+    }
+    return expired;
+  }
+
+  /*
+   * Money must never sit in escrow indefinitely because someone lost interest.
+   * Three ways a match stalls, and each needs a different answer:
+   *
+   *   never funded     -> cancel, refunding whichever stake did arrive
+   *   funded, unplayed -> void, refunding both
+   *   one card only    -> dispute, because auto-awarding the pot to whoever
+   *                       submitted first would be trivially gameable
+   */
+  sweepAbandonedMatches() {
+    const now = this.now();
+    const cancelled = [];
+    const voided = [];
+    const disputed = [];
+
+    for (const match of this.store.find('matches', (m) => m.status === 'pending_funding')) {
+      if (now < hoursAfter(match.createdAt, FUNDING_WINDOW_HOURS)) continue;
+      cancelled.push(this.voidMatch(match.id, 'funding_window_elapsed'));
+    }
+
+    for (const match of this.store.find('matches', (m) => m.status === 'live')) {
+      const from = match.playByDate ?? match.createdAt;
+      if (now < daysAfter(from, PLAY_WINDOW_DAYS)) continue;
+      voided.push(this.voidMatch(match.id, 'never_played'));
+    }
+
+    for (const match of this.store.find('matches', (m) => m.status === 'awaiting_review')) {
+      const submitted = Object.values(match.scorecards);
+      if (submitted.length !== 1) continue;
+      if (now < daysAfter(submitted[0].submittedAt, SUBMISSION_WINDOW_DAYS)) continue;
+
+      assertTransition(match.status, 'disputed');
+      match.status = 'disputed';
+      match.dispute = {
+        openedAt: this.nowIso(),
+        openedBy: 'system',
+        reason: 'opponent_never_submitted',
+        waitingOn: submitted[0].playerId === match.playerAId ? match.playerBId : match.playerAId,
+      };
+      this.store.put('matches', match);
+      this.audit({ action: 'match.disputed', subject: match.id, detail: match.dispute });
+      disputed.push(match);
+    }
+
+    return { cancelled, voided, disputed };
+  }
+
+  /*
+   * One call for the scheduled job: expire stale listings, unstick abandoned
+   * matches, then release anything whose hold has lapsed.
+   *
+   * This returns whole match objects rather than ids, and that is deliberate.
+   * Each of these transitions attaches a `payout` plan the caller still has to
+   * execute — refunds for a cancelled or voided match, transfers for a
+   * released one — and this response is the only time that plan is handed
+   * out, because the status has already moved by the time it is written. A
+   * second call to /payouts/release would find nothing left in `settled`. An
+   * id-only response would therefore record the money as moved while giving
+   * the caller nothing to move it with.
+   */
+  runHousekeeping() {
+    const expiredChallenges = this.expireChallenges().map((c) => c.id);
+    const abandoned = this.sweepAbandonedMatches();
+    const payouts = this.releasePayouts();
+
+    return { ranAt: this.nowIso(), expiredChallenges, abandoned, payouts };
+  }
+
   // ------------------------------------------------------------------- misc
 
   matchesBetween(playerAId, playerBId) {
@@ -512,6 +620,9 @@ class VantageService {
   }
 }
 
+const hoursAfter = (iso, hours) => new Date(new Date(iso).getTime() + hours * 3600 * 1000);
+const daysAfter = (iso, days) => hoursAfter(iso, days * 24);
+
 function err(message, code, status) {
   const e = new Error(message);
   e.code = code;
@@ -522,4 +633,10 @@ const badRequest = (m) => err(m, 'BAD_REQUEST', 400);
 const forbidden = (m) => err(m, 'FORBIDDEN', 403);
 const conflict = (m, code = 'CONFLICT') => err(m, code, 409);
 
-module.exports = { VantageService, CHALLENGE_TTL_HOURS };
+module.exports = {
+  VantageService,
+  CHALLENGE_TTL_HOURS,
+  FUNDING_WINDOW_HOURS,
+  PLAY_WINDOW_DAYS,
+  SUBMISSION_WINDOW_DAYS,
+};
