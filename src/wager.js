@@ -34,7 +34,18 @@ const TRANSITIONS = {
   live: ['awaiting_review', 'disputed', 'voided'],
   awaiting_review: ['settled', 'disputed', 'voided'],
   disputed: ['settled', 'voided'],
-  settled: ['paid_out'],
+  /*
+   * Settlement happens automatically as soon as two cards agree, with no
+   * human in the loop, so agreement on a wrong number settles just as
+   * readily as agreement on a right one. The chargeback hold is the window
+   * in which that is still correctable, because nothing has been transferred
+   * yet — so a contest is permitted back out of `settled` while it lasts.
+   * `disputeMatch` enforces the deadline; this table only says the edge
+   * exists. Note that `voided` is deliberately NOT reachable from here: an
+   * operator still has to go through a dispute to unwind a settled match, so
+   * the reversal leaves a record of who asked and why.
+   */
+  settled: ['paid_out', 'disputed'],
   paid_out: [],
   cancelled: [],
   voided: [],

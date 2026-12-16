@@ -7,6 +7,7 @@ const { VantageService } = require('../src/service');
 const { runPeriod } = require('../src/rating-run');
 const { assessPairing } = require('../src/matchmaking');
 const { quote, TIERS_CENTS, maxWagerFor } = require('../src/wager');
+const { presentMatch, presentAssessment, presentFeedEntry, presentPayouts } = require('../src/present');
 
 const MAX_BODY_BYTES = 1_000_000;
 
@@ -55,6 +56,15 @@ function createApp({ service, apiKey, adminKey, rateLimit = createRateLimiter() 
       open: opts.open === true,
     });
 
+  /*
+   * Read the clock off the service rather than the wall. `reviewWindowOpen` is
+   * a prediction about what `disputeMatch` will allow, and the two have to be
+   * looking at the same time for that prediction to hold — otherwise a test or
+   * a backfill running on an injected clock reports a window that the service
+   * disagrees about.
+   */
+  const view = (match) => presentMatch(match, { now: service.now().getTime() });
+
   // ------------------------------------------------------------------ public
 
   // Unauthenticated so load balancers and uptime checks can reach it.
@@ -71,25 +81,36 @@ function createApp({ service, apiKey, adminKey, rateLimit = createRateLimiter() 
   route('GET', '/challenges', (ctx) => {
     const playerId = ctx.query.get('playerId');
     if (!playerId) throw badRequest('playerId query parameter is required');
-    return service.listOpenChallenges(playerId);
+    const feed = service.listOpenChallenges(playerId);
+    return {
+      direct: feed.direct.map((entry) => presentFeedEntry(entry, playerId)),
+      open: feed.open.map((entry) => presentFeedEntry(entry, playerId)),
+    };
   });
-  route('POST', '/challenges/:id/accept', (ctx) => service.acceptChallenge(ctx.params.id, ctx.body.playerId));
+  route('POST', '/challenges/:id/accept', (ctx) =>
+    view(service.acceptChallenge(ctx.params.id, ctx.body.playerId))
+  );
   route('POST', '/challenges/:id/cancel', (ctx) => service.cancelChallenge(ctx.params.id, ctx.body.playerId));
 
-  route('GET', '/matches/:id', (ctx) => service.store.require('matches', ctx.params.id));
-  route('POST', '/matches/:id/fund', (ctx) => service.fundMatch(ctx.params.id, ctx.body.playerId, ctx.body));
-  route('POST', '/matches/:id/scorecard', (ctx) => service.submitScorecard(ctx.params.id, ctx.body));
+  route('GET', '/matches/:id', (ctx) => view(service.store.require('matches', ctx.params.id)));
+  route('POST', '/matches/:id/fund', (ctx) =>
+    view(service.fundMatch(ctx.params.id, ctx.body.playerId, ctx.body))
+  );
+  route('POST', '/matches/:id/scorecard', (ctx) =>
+    view(service.submitScorecard(ctx.params.id, ctx.body))
+  );
   route('POST', '/matches/:id/dispute', (ctx) =>
-    service.disputeMatch(ctx.params.id, ctx.body.playerId, ctx.body.note)
+    view(service.disputeMatch(ctx.params.id, ctx.body.playerId, ctx.body.note))
   );
 
   route('POST', '/matchmaking/preview', (ctx) => {
     const playerA = service.store.require('players', ctx.body.playerAId);
     const playerB = service.store.require('players', ctx.body.playerBId);
-    return {
-      ...assessPairing({ playerA, playerB, format: ctx.body.format ?? 'net' }),
-      limits: { [playerA.id]: maxWagerFor(playerA), [playerB.id]: maxWagerFor(playerB) },
-    };
+    const limits = { [playerA.id]: maxWagerFor(playerA), [playerB.id]: maxWagerFor(playerB) };
+    return presentAssessment(
+      { ...assessPairing({ playerA, playerB, format: ctx.body.format ?? 'net' }), limits },
+      { playerAId: playerA.id, playerBId: playerB.id, limits }
+    );
   });
 
   route('GET', '/wager/quote', (ctx) => quote(Number(ctx.query.get('amountCents'))));
@@ -97,10 +118,27 @@ function createApp({ service, apiKey, adminKey, rateLimit = createRateLimiter() 
   // ------------------------------------------------------------------- admin
 
   route('POST', '/players/:id/suspend', (ctx) => service.suspendPlayer(ctx.params.id, ctx.body.reason), { admin: true });
-  route('POST', '/matches/:id/resolve', (ctx) => service.resolveDispute(ctx.params.id, ctx.body), { admin: true });
-  route('POST', '/matches/:id/void', (ctx) => service.voidMatch(ctx.params.id, ctx.body.reason), { admin: true });
-  route('POST', '/payouts/release', (ctx) => service.releasePayouts(ctx.body ?? {}), { admin: true });
-  route('POST', '/housekeeping', () => service.runHousekeeping(), { admin: true });
+  route('POST', '/matches/:id/resolve', (ctx) => view(service.resolveDispute(ctx.params.id, ctx.body)), {
+    admin: true,
+  });
+  route('POST', '/matches/:id/void', (ctx) => view(service.voidMatch(ctx.params.id, ctx.body.reason)), {
+    admin: true,
+  });
+  route('POST', '/payouts/release', (ctx) => presentPayouts(service.releasePayouts(ctx.body ?? {}), view), {
+    admin: true,
+  });
+  route('POST', '/housekeeping', () => {
+    const result = service.runHousekeeping();
+    return {
+      ...result,
+      abandoned: {
+        cancelled: result.abandoned.cancelled.map(view),
+        voided: result.abandoned.voided.map(view),
+        disputed: result.abandoned.disputed.map(view),
+      },
+      payouts: presentPayouts(result.payouts, view),
+    };
+  }, { admin: true });
   route('POST', '/rating-periods', (ctx) => runPeriod(service.store, ctx.body ?? {}), { admin: true });
   route('GET', '/rating-periods', () => service.store.all('ratingPeriods'), { admin: true });
   route('GET', '/flags', () => service.openFlags(), { admin: true });

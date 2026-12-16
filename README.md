@@ -238,6 +238,7 @@ truncate it. This is a stopgap; see *Not in scope here*.
 | `src/integrity.js` | Screening and flags |
 | `src/service.js` | Use cases and the audit trail |
 | `src/store.js` | JSON document store — swap this one file for Postgres |
+| `src/present.js` | Response shaping — flattens player-keyed fields for clients that cannot address a runtime key |
 | `api/server.js` | HTTP layer, auth and rate limiting |
 | `scripts/seed.js` | Deterministic demo data, five simulated weeks |
 | `scripts/run-rating-period.js` | Weekly period close |

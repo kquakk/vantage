@@ -561,3 +561,163 @@ test('unknown ids surface as not-found', () => {
   assert.throws(() => service.getPlayer('plr_missing'), { code: 'NOT_FOUND' });
   assert.throws(() => service.store.require('matches', 'mtc_missing'), /match not found/);
 });
+
+// ------------------------------------------------------------ course dedupe
+
+test('the same Google place maps to one course, however many times it is submitted', () => {
+  const { service } = setup();
+
+  const first = service.createCourse({
+    name: 'Ridgeline National',
+    totalPar: 72,
+    placeId: 'ChIJ_ridgeline',
+    lat: 40.1,
+    lng: -74.2,
+  });
+  const again = service.createCourse({
+    name: 'Ridgeline National Golf Club',
+    totalPar: 71,
+    placeId: 'ChIJ_ridgeline',
+  });
+
+  assert.equal(again.id, first.id);
+  assert.equal(service.store.all('courses').length, 1);
+  // The stored record wins: a calibrated difficulty is worth more than a
+  // slightly different name off a later map pick.
+  assert.equal(again.name, 'Ridgeline National');
+  assert.equal(again.totalPar, 72);
+});
+
+test('a deduped course keeps the difficulty it has already earned', () => {
+  const { service } = setup();
+  const course = service.createCourse({ name: 'Marsh Creek', totalPar: 70, placeId: 'ChIJ_marsh' });
+
+  course.difficultyParam = 1.8;
+  course.difficultyConfidence = 14;
+  service.store.put('courses', course);
+
+  const resubmitted = service.createCourse({ name: 'Marsh Creek', totalPar: 70, placeId: 'ChIJ_marsh' });
+  assert.equal(resubmitted.difficultyParam, 1.8);
+  assert.equal(resubmitted.difficultyConfidence, 14);
+});
+
+test('hand-entered courses with no place id are never merged by name', () => {
+  const { service } = setup();
+  const a = service.createCourse({ name: 'Municipal Golf Course', totalPar: 72 });
+  const b = service.createCourse({ name: 'Municipal Golf Course', totalPar: 72 });
+
+  assert.notEqual(a.id, b.id);
+  assert.equal(service.store.all('courses').length, 2);
+});
+
+// ------------------------------------------------- contesting after settlement
+
+function settledMatch(service, a, b, courseId) {
+  const challenge = service.createChallenge({
+    creatorId: a.id,
+    type: 'direct',
+    opponentId: b.id,
+    courseId,
+    wagerAmountCents: 2500,
+  });
+  const match = service.acceptChallenge(challenge.id, b.id);
+  service.fundMatch(match.id, a.id, { paymentIntentId: 'pi_a' });
+  service.fundMatch(match.id, b.id, { paymentIntentId: 'pi_b' });
+  service.submitScorecard(match.id, {
+    playerId: a.id,
+    grossTotal: 82,
+    opponentGrossTotal: 85,
+    photoUrl: photo('a'),
+  });
+  return service.submitScorecard(match.id, {
+    playerId: b.id,
+    grossTotal: 85,
+    opponentGrossTotal: 82,
+    photoUrl: photo('b'),
+  });
+}
+
+test('a settled match can still be contested while the payout hold runs', () => {
+  const { service, verifiedPlayer } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const course = service.createCourse({ name: 'Ridgeline', totalPar: 72 });
+
+  const settled = settledMatch(service, a, b, course.id);
+  assert.equal(settled.status, 'settled');
+
+  const disputed = service.disputeMatch(settled.id, b.id, 'I typed his total wrong');
+  assert.equal(disputed.status, 'disputed');
+  assert.equal(disputed.dispute.openedBy, b.id);
+  assert.equal(disputed.dispute.reason, 'player_contested');
+});
+
+test('contesting a settled match keeps the money from going out', () => {
+  const { service, verifiedPlayer, advanceHours } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const course = service.createCourse({ name: 'Ridgeline', totalPar: 72 });
+
+  const settled = settledMatch(service, a, b, course.id);
+  service.disputeMatch(settled.id, b.id, 'wrong card');
+
+  advanceHours(PAYOUT_HOLD_HOURS + 1);
+  const { released } = service.releasePayouts();
+
+  assert.equal(released.length, 0, 'a contested match must not pay out');
+  assert.equal(service.store.require('matches', settled.id).status, 'disputed');
+});
+
+test('the review window closes when the hold lapses', () => {
+  const { service, verifiedPlayer, advanceHours } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const course = service.createCourse({ name: 'Ridgeline', totalPar: 72 });
+
+  const settled = settledMatch(service, a, b, course.id);
+  advanceHours(PAYOUT_HOLD_HOURS + 1);
+
+  assert.throws(
+    () => service.disputeMatch(settled.id, b.id, 'too late'),
+    (err) => err.code === 'REVIEW_WINDOW_CLOSED'
+  );
+});
+
+test('a paid out match cannot be contested at all', () => {
+  const { service, verifiedPlayer, advanceHours } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const course = service.createCourse({ name: 'Ridgeline', totalPar: 72 });
+
+  const settled = settledMatch(service, a, b, course.id);
+  advanceHours(PAYOUT_HOLD_HOURS + 1);
+  service.releasePayouts();
+  assert.equal(service.store.require('matches', settled.id).status, 'paid_out');
+
+  assert.throws(
+    () => service.disputeMatch(settled.id, b.id, 'give it back'),
+    (err) => err.code === 'ILLEGAL_TRANSITION'
+  );
+});
+
+test('re-adjudicating keeps the first ruling on the record', () => {
+  const { service, verifiedPlayer } = setup();
+  const a = verifiedPlayer('Ada');
+  const b = verifiedPlayer('Ben');
+  const course = service.createCourse({ name: 'Ridgeline', totalPar: 72 });
+
+  const settled = settledMatch(service, a, b, course.id);
+  service.disputeMatch(settled.id, b.id, 'first complaint');
+
+  const adjudicated = service.resolveDispute(settled.id, {
+    grossScores: { [a.id]: 84, [b.id]: 85 },
+    note: 'card photo reviewed',
+  });
+  assert.equal(adjudicated.status, 'settled');
+
+  const again = service.disputeMatch(settled.id, a.id, 'still wrong');
+  assert.equal(again.priorDisputes.length, 1);
+  assert.equal(again.priorDisputes[0].resolution, 'adjudicated');
+  assert.equal(again.priorDisputes[0].note, 'card photo reviewed');
+  assert.equal(again.dispute.note, 'still wrong');
+});

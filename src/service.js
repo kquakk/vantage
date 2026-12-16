@@ -82,9 +82,28 @@ class VantageService {
 
   // ---------------------------------------------------------------- courses
 
+  /*
+   * Idempotent on placeId. Courses are created by whichever player first picks
+   * one from the map, so the same club gets submitted over and over by
+   * different people — and a duplicate row is not merely untidy. Difficulty is
+   * calibrated per course from the rounds played on it, and it needs ten
+   * rounds before it applies at all, so splitting one real course across three
+   * records can keep every copy permanently below that threshold. The ratings
+   * then quietly lose the course adjustment they were supposed to get.
+   *
+   * Courses without a placeId (hand-entered, no map pick) are not deduped:
+   * name matching would collide every "Municipal Golf Course" in the country.
+   */
   createCourse({ name, totalPar, placeId = null, lat = null, lng = null }) {
     if (!name) throw badRequest('name is required');
     if (!Number.isInteger(totalPar)) throw badRequest('totalPar must be a whole number');
+
+    if (placeId) {
+      const existing = this.store.find('courses', (c) => c.placeId === placeId)[0];
+      // Returned as-is: the stored difficulty is worth more than a fresher name.
+      if (existing) return existing;
+    }
+
     const course = {
       id: newId('crs'),
       name,
@@ -384,9 +403,40 @@ class VantageService {
     return match;
   }
 
+  // True while a settled match's funds are still held and therefore recoverable.
+  withinPayoutHold(match) {
+    return Boolean(match.holdExpiresAt) && new Date(match.holdExpiresAt) > this.now();
+  }
+
   disputeMatch(matchId, playerId, note) {
     const match = this.store.require('matches', matchId);
+
+    /*
+     * A settled match can still be contested, but only until the hold lapses.
+     * Before that the money is sitting in escrow and unwinding costs nothing
+     * but an operator's time; after it, the transfers have gone out and a
+     * reversal means clawing funds back from a player who has already been
+     * paid. Refusing here is what keeps the second case from arising.
+     */
+    if (match.status === 'settled' && !this.withinPayoutHold(match)) {
+      throw conflict(
+        `The review window for match ${matchId} closed at ${match.holdExpiresAt}`,
+        'REVIEW_WINDOW_CLOSED'
+      );
+    }
+
     assertTransition(match.status, 'disputed');
+
+    /*
+     * A match can reach `settled` by adjudication and then be contested
+     * again, so keep the resolved dispute rather than writing over it. An
+     * operator reviewing the second complaint needs to see how the first one
+     * was decided, and the audit log alone makes that a reconstruction job.
+     */
+    if (match.dispute?.resolvedAt) {
+      match.priorDisputes = [...(match.priorDisputes ?? []), match.dispute];
+    }
+
     match.status = 'disputed';
     match.dispute = { openedAt: this.nowIso(), openedBy: playerId, reason: 'player_contested', note: note ?? null };
     this.store.put('matches', match);
