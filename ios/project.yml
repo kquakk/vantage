@@ -1,0 +1,36 @@
+# Fallback project description for XcodeGen (`brew install xcodegen && xcodegen generate`).
+#
+# Vantage.xcodeproj is committed and should open directly in Xcode 16 or later.
+# This file exists for two cases: an older Xcode that does not understand
+# file-system synchronised groups, and a merge conflict in project.pbxproj,
+# which is far easier to resolve by regenerating than by hand.
+name: Vantage
+options:
+  bundleIdPrefix: com.vantagegolf
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Vantage:
+    type: application
+    platform: iOS
+    sources:
+      - path: Vantage
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vantagegolf.app
+        GENERATE_INFOPLIST_FILE: true
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_PREVIEWS: true
+        INFOPLIST_KEY_CFBundleDisplayName: Vantage
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleLightContent
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Vantage attaches a photo of the signed scorecard to the result you report.
+        INFOPLIST_KEY_NSCameraUsageDescription: Vantage uses the camera so you can photograph a signed scorecard when you report a result.
