@@ -1,0 +1,69 @@
+name: CI
+
+# The service suite runs anywhere. The iOS build needs a Mac, which is the
+# whole point of this file: the app is developed on Windows, so a macOS
+# runner is the only thing in the loop that can answer "does it compile".
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  service:
+    name: Service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Matches the local version the suite is verified on. `npm test`
+          # globs with `node --test "test/*.test.js"`, which needs Node 21+.
+          node-version: '24'
+
+      # No dependencies to install — the service is standard library only.
+      - run: npm test
+
+  ios:
+    name: iOS build
+    # Pinned rather than macos-latest: that now resolves to macOS 26 with
+    # Xcode 26, and this project is written against Xcode 16 (pbxproj
+    # objectVersion 77, iOS 17 deployment target, Swift 5 language mode).
+    # macos-15 ships Xcode 16.x. Bump this deliberately, not by drift.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ios/Vantage.xcodeproj \
+            -scheme Vantage \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build.log
+
+      # xcodebuild buries errors in thousands of lines. On a failure, pull
+      # just the diagnostics out so the log is readable from the summary.
+      - name: Compile errors
+        if: failure()
+        run: |
+          echo "::group::Errors"
+          grep -E "^.*(error|fatal error):" build.log | sort -u | head -60 || echo "no 'error:' lines — check the full log above"
+          echo "::endgroup::"
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build.log
+          retention-days: 7
+          if-no-files-found: ignore
