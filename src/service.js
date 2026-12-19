@@ -12,8 +12,21 @@ const {
 } = require('./wager');
 const { applySubmission, reconcile, computeResult } = require('./scoring');
 const { screenPairing, screenSettlement, holdsFunds } = require('./integrity');
+const {
+  assertIntentUnused,
+  checkConnectAccount,
+  checkPaymentIntent,
+  simulationEnabledFromEnv,
+} = require('./payments');
 
 const CHALLENGE_TTL_HOURS = 72;
+
+// A 9-hole par-3 course is about 27; the longest 18-hole courses reach 80.
+const MIN_TOTAL_PAR = 27;
+const MAX_TOTAL_PAR = 80;
+
+// Widening past the pairing ceiling would make the band meaningless.
+const MAX_BAND_WIDTH = 600;
 
 // How long an accepted match may sit waiting for both stakes.
 const FUNDING_WINDOW_HOURS = 24;
@@ -25,9 +38,20 @@ const PLAY_WINDOW_DAYS = 14;
 const SUBMISSION_WINDOW_DAYS = 7;
 
 class VantageService {
-  constructor({ store = new Store(), now = () => new Date() } = {}) {
+  constructor({
+    store = new Store(),
+    now = () => new Date(),
+    simulatedPayments = simulationEnabledFromEnv(),
+  } = {}) {
     this.store = store;
     this.now = now;
+    /*
+     * When true, stake and payout identifiers are minted here rather than
+     * taken from the caller — see src/payments.js. Nothing in this mode
+     * moves real money, and the service refuses live-looking Stripe ids so
+     * that a half-configured deploy cannot straddle the two.
+     */
+    this.simulatedPayments = simulatedPayments;
   }
 
   // ---------------------------------------------------------------- players
@@ -56,12 +80,20 @@ class VantageService {
    * Called from the Stripe Identity webhook once a verification session
    * reports `verified`. The Connect account id must be on file first, or we
    * would have nowhere to send winnings.
+   *
+   * `stripeAccountId` is the payout destination and this route is
+   * actor-bound, so a player can name their own. See src/payments.js for
+   * why that is survivable only while the destination cannot receive real
+   * money, and what changes when it can.
    */
-  markVerified(playerId, { stripeAccountId }) {
-    if (!stripeAccountId) throw badRequest('stripeAccountId is required to complete verification');
+  markVerified(playerId, { stripeAccountId } = {}) {
+    const account = checkConnectAccount({
+      simulated: this.simulatedPayments,
+      supplied: stripeAccountId,
+    });
     const player = this.store.require('players', playerId);
     player.kycStatus = 'verified';
-    player.stripeAccountId = stripeAccountId;
+    player.stripeAccountId = account;
     this.store.put('players', player);
     this.audit({ actorId: playerId, action: 'player.verified', subject: playerId });
     return player;
@@ -97,6 +129,29 @@ class VantageService {
   createCourse({ name, totalPar, placeId = null, lat = null, lng = null }) {
     if (!name) throw badRequest('name is required');
     if (!Number.isInteger(totalPar)) throw badRequest('totalPar must be a whole number');
+    /*
+     * `totalPar` drives `expectedScore`, which is how the settlement screen
+     * decides whether a round is anomalous — the only review-severity flag
+     * that holds a payout. A course created with par 0 can never trigger it
+     * (play your win-trades there and the money releases unreviewed); one
+     * with par 1,000,000 triggers it on every match (a payout-denial grief).
+     * Real courses are 27 to 80.
+     */
+    if (totalPar < MIN_TOTAL_PAR || totalPar > MAX_TOTAL_PAR) {
+      throw badRequest(`totalPar ${totalPar} is outside the plausible range ${MIN_TOTAL_PAR}-${MAX_TOTAL_PAR}`);
+    }
+    for (const [label, value] of [['lat', lat], ['lng', lng]]) {
+      if (value === null || value === undefined) continue;
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw badRequest(`${label} must be a number`);
+      }
+    }
+    if (lat !== null && lat !== undefined && (lat < -90 || lat > 90)) {
+      throw badRequest('lat must be between -90 and 90');
+    }
+    if (lng !== null && lng !== undefined && (lng < -180 || lng > 180)) {
+      throw badRequest('lng must be between -180 and 180');
+    }
 
     if (placeId) {
       const existing = this.store.find('courses', (c) => c.placeId === placeId)[0];
@@ -134,6 +189,17 @@ class VantageService {
   }) {
     if (type !== 'direct' && type !== 'open') throw badRequest('type must be "direct" or "open"');
     if (!FORMATS.includes(format)) throw badRequest(`format must be one of ${FORMATS.join(', ')}`);
+    /*
+     * The band is what stops a sharp listing an open challenge that every
+     * weaker player qualifies for. Unchecked, the creator sets it: a width
+     * of 100000 covers the whole roster, a negative one inverts the band so
+     * nobody can accept, and a string concatenates into the stored record
+     * ("1500abc") and poisons it. MAX_NET_RATING_GAP still backstops the
+     * pairing, but that is a far wider net than the band is meant to be.
+     */
+    if (!Number.isInteger(bandWidth) || bandWidth <= 0 || bandWidth > MAX_BAND_WIDTH) {
+      throw badRequest(`bandWidth must be a whole number between 1 and ${MAX_BAND_WIDTH}`);
+    }
     playByDate = normaliseOptionalDate(playByDate, 'playByDate');
 
     const creator = this.store.require('players', creatorId);
@@ -308,12 +374,13 @@ class VantageService {
    * rather than erroring, which would otherwise leave the endpoint retrying
    * forever and eventually disabled.
    */
-  fundMatch(matchId, playerId, { paymentIntentId }) {
-    if (!paymentIntentId) throw badRequest('paymentIntentId is required');
+  fundMatch(matchId, playerId, { paymentIntentId } = {}) {
     const match = this.store.require('matches', matchId);
     if (playerId !== match.playerAId && playerId !== match.playerBId) {
       throw forbidden(`Player ${playerId} is not in match ${matchId}`);
     }
+
+    checkPaymentIntent({ simulated: this.simulatedPayments, supplied: paymentIntentId });
 
     const existing = match.escrow.legs[playerId];
     if (existing) {
@@ -322,6 +389,10 @@ class VantageService {
         `Player ${playerId} already funded match ${matchId} with a different payment intent`
       );
     }
+
+    // Past the replay branch, so a genuine webhook retry is unaffected: this
+    // only rejects an id already spent on some *other* match.
+    assertIntentUnused(this.store, paymentIntentId, matchId);
 
     if (match.status !== 'pending_funding') throw conflict(`Match is ${match.status}, not awaiting funding`);
 
@@ -486,11 +557,33 @@ class VantageService {
       players: [playerA, playerB],
       priorMatches: this.matchesBetween(playerA.id, playerB.id).filter((m) => m.id !== match.id),
     });
-    match.flags = [...match.flags, ...screening.flags];
+    /*
+     * Dedupe rather than append. A match can settle more than once —
+     * settled -> disputed -> resolve -> settled is a legal path — and
+     * re-running the screen would otherwise stack a second copy of every
+     * flag into the operator queue on each adjudication.
+     */
+    const seen = new Set(match.flags.map((f) => `${f.reason}:${f.playerId ?? ''}`));
+    for (const flag of screening.flags) {
+      const key = `${flag.reason}:${flag.playerId ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      match.flags = [...match.flags, flag];
+    }
 
-    for (const player of [playerA, playerB]) {
-      player.matchesPlayed += 1;
-      this.store.put('players', player);
+    /*
+     * The stake ladder counts rounds played, not times settled. Without
+     * this guard four dispute-and-adjudicate cycles on a single match took
+     * a brand-new account from the $25 tier to the $100 tier without it
+     * ever teeing off again — which is precisely the sandbagging the
+     * ladder exists to slow down.
+     */
+    if (!match.countedForLadder) {
+      match.countedForLadder = true;
+      for (const player of [playerA, playerB]) {
+        player.matchesPlayed += 1;
+        this.store.put('players', player);
+      }
     }
 
     this.store.put('matches', match);
@@ -629,6 +722,50 @@ class VantageService {
 
   // ------------------------------------------------------------------- misc
 
+  /*
+   * Every match the player is in, newest first.
+   *
+   * The service was written for a caller that already held its own copy of
+   * the data and only needed the authoritative parts computed; a phone holds
+   * nothing, so without this there is no way to answer "what am I playing?"
+   * short of walking every match id the client has ever seen.
+   */
+  listPlayerMatches(playerId) {
+    this.store.require('players', playerId);
+    return this.store
+      .find('matches', (m) => m.playerAId === playerId || m.playerBId === playerId)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
+  /*
+   * Challenges this player issued. `listOpenChallenges` deliberately answers
+   * the opposite question — what is open TO me — so without this neither call
+   * shows a player their own outbox.
+   */
+  listPlayerChallenges(playerId) {
+    this.store.require('players', playerId);
+    return this.store
+      .find('challenges', (c) => c.creatorId === playerId)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
+  /*
+   * Opponent picker. Returns the fields needed to choose someone to play and
+   * nothing else — in particular not email or the Connect account id, which
+   * have no business leaving the account they belong to.
+   */
+  directory({ query = null, excludeId = null, limit = 50 } = {}) {
+    const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
+    return this.store
+      .all('players')
+      .filter((p) => p.id !== excludeId)
+      .filter((p) => p.status === 'active')
+      .filter((p) => (needle ? p.displayName.toLowerCase().includes(needle) || p.id === query : true))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName))
+      .slice(0, Math.max(1, Math.min(200, limit)))
+      .map((p) => publicPlayer(p));
+  }
+
   matchesBetween(playerAId, playerBId) {
     return this.store.find(
       'matches',
@@ -673,6 +810,25 @@ class VantageService {
   }
 }
 
+/*
+ * The shape of another player as seen by someone who is not them. Email and
+ * the Stripe account id are omitted deliberately: the directory exists so a
+ * player can pick an opponent, and neither field helps with that.
+ */
+function publicPlayer(player) {
+  return {
+    id: player.id,
+    displayName: player.displayName,
+    rating: player.rating,
+    rd: player.rd,
+    matchesPlayed: player.matchesPlayed,
+    kycStatus: player.kycStatus,
+    status: player.status,
+    maxWagerCents: maxWagerFor(player),
+    createdAt: player.createdAt,
+  };
+}
+
 const hoursAfter = (iso, hours) => new Date(new Date(iso).getTime() + hours * 3600 * 1000);
 const daysAfter = (iso, days) => hoursAfter(iso, days * 24);
 
@@ -705,6 +861,7 @@ const conflict = (m, code = 'CONFLICT') => err(m, code, 409);
 
 module.exports = {
   VantageService,
+  publicPlayer,
   CHALLENGE_TTL_HOURS,
   FUNDING_WINDOW_HOURS,
   PLAY_WINDOW_DAYS,

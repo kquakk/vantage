@@ -9,6 +9,8 @@ const COLLECTIONS = [
   'matches',
   'ratingPeriods',
   'auditLog',
+  'deviceTokens',
+  'uploads',
 ];
 
 const LABELS = {
@@ -18,6 +20,8 @@ const LABELS = {
   matches: 'match',
   ratingPeriods: 'rating period',
   auditLog: 'audit entry',
+  deviceTokens: 'device token',
+  uploads: 'upload',
 };
 
 function emptyData() {
