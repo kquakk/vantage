@@ -137,6 +137,31 @@ function createApp({
     return { ok: true };
   });
 
+  /*
+   * Revoking one device other than the one calling — the path that exists
+   * for "I lost my phone". Actor-scoped: the token resolves to a player,
+   * and only that player's own device records are revocable.
+   */
+  route('POST', '/auth/devices/:id/revoke', (ctx) => {
+    if (!ctx.actorId) throw unauthorised('This route requires a device token');
+    const record = service.store.get('deviceTokens', ctx.params.id);
+    if (!record || record.playerId !== ctx.actorId) throw notFound('Device not found');
+    tokens.revoke(record.id);
+    service.audit({ actorId: ctx.actorId, action: 'auth.device_revoked', subject: ctx.actorId });
+    return { ok: true, revoked: record.id };
+  });
+
+  /*
+   * The operator's equivalent, for a token known to be compromised when the
+   * holder cannot reach it themselves.
+   */
+  route('POST', '/players/:id/revoke-tokens', (ctx) => {
+    const player = service.store.require('players', ctx.params.id);
+    const revoked = tokens.revokeAllFor(player.id);
+    service.audit({ action: 'auth.tokens_revoked', subject: player.id, detail: { revoked } });
+    return { ok: true, revoked };
+  }, { admin: true });
+
   // ----------------------------------------------------------------- players
 
   route('POST', '/players', (ctx) => service.createPlayer(ctx.body));
@@ -160,8 +185,19 @@ function createApp({
     })
   );
 
+  /*
+   * Verification and funding are the two routes that decide whether money
+   * is owed and where it goes. While payments are simulated a player may
+   * drive them for their own account, which is what makes the MVP usable
+   * without Stripe. The moment VANTAGE_SIMULATED_PAYMENTS=0 says the ids are
+   * real, both move to the operator/webhook tier — a device token must never
+   * be able to assert "I am verified, pay me here" against live money.
+   */
+  const moneyIsReal = !service.simulatedPayments;
+
   route('POST', '/players/:id/verify', (ctx) => service.markVerified(ctx.params.id, ctx.body), {
     actor: byParamId,
+    admin: moneyIsReal,
   });
 
   route('GET', '/players/:id/matches', (ctx) => service.listPlayerMatches(ctx.params.id).map(view), {
@@ -215,7 +251,8 @@ function createApp({
   });
 
   route('POST', '/matches/:id/fund', (ctx) =>
-    view(service.fundMatch(ctx.params.id, ctx.body.playerId, ctx.body)), { actor: byBodyPlayer });
+    view(service.fundMatch(ctx.params.id, ctx.body.playerId, ctx.body)),
+    { actor: byBodyPlayer, admin: moneyIsReal });
 
   route('POST', '/matches/:id/scorecard', (ctx) =>
     view(service.submitScorecard(ctx.params.id, ctx.body)), { actor: byBodyPlayer });
@@ -253,6 +290,18 @@ function createApp({
     const id = crypto.randomBytes(16).toString('hex');
     fs.mkdirSync(uploadDir, { recursive: true });
     fs.writeFileSync(path.join(uploadDir, `${id}.jpg`), bytes);
+    /*
+     * Record who uploaded it. Without an owner the only thing protecting a
+     * photo was the id being unguessable — and that id travels in
+     * `photoUrl`, which the opponent, the shared-key holder and anyone
+     * reading the match can see.
+     */
+    service.store.put('uploads', {
+      id,
+      ownerId: ctx.actorId ?? null,
+      bytes: bytes.length,
+      createdAt: service.nowIso(),
+    });
     return { id, url: `/uploads/${id}.jpg`, bytes: bytes.length };
   });
 
@@ -264,10 +313,37 @@ function createApp({
     if (!UPLOAD_ID_PATTERN.test(id)) throw notFound('Not found');
     const file = path.join(uploadDir, `${id}.jpg`);
     if (!fs.existsSync(file)) throw notFound('Not found');
+
+    /*
+     * A device token may read its own uploads and those of anyone it has
+     * shared a match with — which is exactly the set of photos it has a
+     * reason to see. A shared or admin key has no actor and keeps the
+     * unrestricted view Bubble's workflows rely on. 404 rather than 403 so
+     * the endpoint does not confirm which ids exist.
+     */
+    if (ctx.actorId) {
+      const record = service.store.get('uploads', id);
+      // Uploads predating this record have no owner; fall back to the old
+      // behaviour for them rather than hiding history from its owner.
+      if (record && record.ownerId && record.ownerId !== ctx.actorId) {
+        const shared = service.store
+          .find('matches', (m) => m.playerAId === ctx.actorId || m.playerBId === ctx.actorId)
+          .some((m) => m.playerAId === record.ownerId || m.playerBId === record.ownerId);
+        if (!shared) throw notFound('Not found');
+      }
+    }
     return {
       __raw: {
         status: 200,
-        headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400' },
+        headers: {
+          'content-type': 'image/jpeg',
+          'cache-control': 'private, max-age=86400',
+          // The magic-byte check on upload only inspects the first three
+          // bytes, so a file can be a valid JPEG header followed by markup.
+          // Refusing to let a browser re-interpret the type closes that off.
+          'x-content-type-options': 'nosniff',
+          'content-disposition': `inline; filename="${id}.jpg"`,
+        },
         body: fs.readFileSync(file),
       },
     };
@@ -275,7 +351,18 @@ function createApp({
 
   // ------------------------------------------------------------------- admin
 
-  route('POST', '/players/:id/suspend', (ctx) => service.suspendPlayer(ctx.params.id, ctx.body.reason), { admin: true });
+  route('POST', '/players/:id/suspend', (ctx) => {
+    const player = service.suspendPlayer(ctx.params.id, ctx.body.reason);
+    /*
+     * Suspension previously left every device token live, relying on the
+     * per-request status gate alone. That gate only covers non-GET, so a
+     * suspended account kept full read access — and, more to the point, a
+     * suspension is usually a response to the credential being abused.
+     * Revoking forces a re-authentication that the operator controls.
+     */
+    const revoked = tokens.revokeAllFor(player.id);
+    return { ...player, tokensRevoked: revoked };
+  }, { admin: true });
   route('POST', '/matches/:id/resolve', (ctx) => view(service.resolveDispute(ctx.params.id, ctx.body)), {
     admin: true,
   });
@@ -594,8 +681,28 @@ if (require.main === module) {
 
   const apiKey = process.env.VANTAGE_API_KEY ?? null;
   const adminKey = process.env.VANTAGE_ADMIN_KEY ?? null;
+
+  /*
+   * Refuse to start without both keys rather than warning and serving.
+   * The routes themselves now fail closed, so a keyless process would
+   * answer 401 to everything and look like an outage with no explanation;
+   * saying so at boot turns a mystifying deploy into a one-line fix.
+   */
   if (!apiKey || !adminKey) {
-    console.warn('[vantage] VANTAGE_API_KEY / VANTAGE_ADMIN_KEY unset — auth is disabled for those routes');
+    console.error(
+      '[vantage] refusing to start: VANTAGE_API_KEY and VANTAGE_ADMIN_KEY must both be set.\n' +
+      '          Generate one with:  node -e "console.log(require(\'node:crypto\').randomBytes(32).toString(\'hex\'))"'
+    );
+    process.exit(1);
+  }
+
+  if (service.simulatedPayments) {
+    console.warn(
+      '[vantage] SIMULATED PAYMENTS ARE ON. Stakes and payout destinations are\n' +
+      '          recorded from unverified client input and no money moves. Do not\n' +
+      '          point real users at this. Set VANTAGE_SIMULATED_PAYMENTS=0 once\n' +
+      '          Stripe is wired; funding and verification then become operator-only.'
+    );
   }
 
   createApp({ service, apiKey, adminKey, uploadDir }).listen(port, () => {

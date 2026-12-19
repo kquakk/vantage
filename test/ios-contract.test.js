@@ -389,6 +389,10 @@ test('nothing the service sends is silently dropped without a reason', async () 
      * is a field somebody forgot, which is what this test is for.
      */
     const deliberate = new Set([
+      // Internal bookkeeping: records that this match has already been
+      // counted into both players' stake ladders, so a re-settlement after
+      // a dispute does not count it again. Nothing on screen depends on it.
+      'countedForLadder',
       'openingWinProbability',
       'ratingsAtAcceptance',
       'escrow',
