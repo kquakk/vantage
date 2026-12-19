@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct MatchesView: View {
-    @EnvironmentObject private var session: Session
     @EnvironmentObject private var matches: MatchStore
     @EnvironmentObject private var reference: ReferenceStore
     @EnvironmentObject private var directory: DirectoryStore

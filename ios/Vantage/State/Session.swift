@@ -171,14 +171,38 @@ final class Session: ObservableObject {
 
     // MARK: - Server selection
 
+    /*
+     * Points the app at a different server.
+     *
+     * Credentials do NOT follow. `bootstrap()` and `refresh()` fire
+     * `GET /auth/me` on their own, so leaving the device token in place
+     * would send it to the new host the moment the screen closed — "point
+     * the app here to fix your sync problem" is then a one-step account
+     * takeover. The admin key is worse: `OperatorStore.unlock` validates it
+     * by calling `/flags` against whatever host is configured, so a hostile
+     * one answers `[]` and keeps full control of payouts and disputes.
+     *
+     * Both are cleared here, and the session drops to signed-out. Plain
+     * `http` is allowed only for loopback, where ATS would block it anyway
+     * and where it is genuinely useful.
+     */
     func applyServer(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme, url.host != nil else { return false }
-        guard scheme == "https" || scheme == "http" else { return false }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), let host = url.host else { return false }
 
+        let loopback = ["localhost", "127.0.0.1", "::1"].contains(host.lowercased())
+        guard scheme == "https" || (scheme == "http" && loopback) else { return false }
+
+        let changed = url.absoluteString != baseURLString
         api.setBaseURL(url)
         baseURLString = url.absoluteString
         UserDefaults.standard.set(url.absoluteString, forKey: Session.baseURLKey)
+
+        if changed {
+            Keychain.delete(Keychain.Account.adminKey)
+            api.setAdminKey(nil)
+            Task { await signOut(local: true) }
+        }
         return true
     }
 

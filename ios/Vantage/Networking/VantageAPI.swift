@@ -194,10 +194,27 @@ final class VantageAPI {
         try await post("/uploads/scorecard", body: ["data": jpeg.base64EncodedString()])
     }
 
-    /// Scorecard photos are credential-gated, so they cannot be handed to
-    /// `AsyncImage` as a bare URL — the request needs the bearer on it.
+    /*
+     * Scorecard photos are credential-gated, so they cannot be handed to
+     * `AsyncImage` as a bare URL — the request needs the bearer on it.
+     *
+     * Which is exactly why the path is pinned to our own host first.
+     * `photoUrl` is a free-form string the OPPONENT supplies on their
+     * scorecard, stored verbatim and handed back to us. Resolving it
+     * wherever it points and then attaching `Authorization: Bearer` would
+     * hand the device token — the whole account — to any host they name,
+     * on the single most ordinary action in the app: tapping the photo
+     * icon to look at your opponent's card.
+     *
+     * So: same scheme, same host, same port as `baseURL`, or no request at
+     * all. A protocol-relative "//evil.example/x.jpg" resolves to a foreign
+     * host under RFC 3986 without ever matching a "http" prefix test, and is
+     * refused here along with everything else that is not ours.
+     */
     func loadPhoto(path: String) async throws -> Data {
-        guard let url = absoluteURL(for: path) else { throw APIError.transport("Bad photo path") }
+        guard let url = sameOriginURL(for: path) else {
+            throw APIError.transport("That photo is hosted somewhere other than the Vantage server, so it was not loaded.")
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         applyCredentials(to: &request, admin: false)
@@ -209,12 +226,28 @@ final class VantageAPI {
         return data
     }
 
-    /// Turns a service-relative path such as `/uploads/ab12.jpg` into a URL
-    /// on the configured host. An absolute URL is returned untouched, which
-    /// matters because a scorecard posted through Bubble may carry one.
-    func absoluteURL(for path: String) -> URL? {
-        if path.hasPrefix("http://") || path.hasPrefix("https://") { return URL(string: path) }
-        return URL(string: path, relativeTo: baseURL)?.absoluteURL
+    /*
+     * Resolves a stored `photoUrl` against the configured host and returns
+     * it only if it stayed there. Returns nil for anything that resolves
+     * elsewhere, so the caller cannot accidentally put a credential on it.
+     */
+    func sameOriginURL(for path: String) -> URL? {
+        guard let resolved = URL(string: path, relativeTo: baseURL)?.absoluteURL,
+              var mine = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              let theirs = URLComponents(url: resolved, resolvingAgainstBaseURL: false)
+        else { return nil }
+
+        // Compare on the normalised origin. A nil port means the scheme
+        // default, so fill both in before comparing rather than treating
+        // "https://h" and "https://h:443" as different hosts.
+        mine.path = ""
+        let defaultPort = (mine.scheme == "https") ? 443 : 80
+        guard theirs.scheme?.lowercased() == mine.scheme?.lowercased(),
+              theirs.host?.lowercased() == mine.host?.lowercased(),
+              (theirs.port ?? defaultPort) == (mine.port ?? defaultPort)
+        else { return nil }
+
+        return resolved
     }
 
     // MARK: - Operator

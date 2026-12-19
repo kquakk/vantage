@@ -20,7 +20,6 @@ struct OperatorView: View {
     @EnvironmentObject private var reference: ReferenceStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var includeInfo = false
     @State private var tab: Panel = .queue
 
     enum Panel: String, CaseIterable, Identifiable {

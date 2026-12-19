@@ -95,7 +95,7 @@ struct ScorecardView: View {
                 isPresented: $confirming,
                 titleVisibility: .visible
             ) {
-                Button("Post \(gross.map { "\($0)" } ?? "") and attest \(opponentGross.map { "\($0)" } ?? "")") { submit() }
+                Button(confirmTitle) { submit() }
                 Button("Go back", role: .cancel) { }
             } message: {
                 Text("If \(opponentName) posts the same two numbers the match settles immediately and the result is final. You cannot edit a card once it is in.")
@@ -309,6 +309,15 @@ struct ScorecardView: View {
             }
         }
         return resized.jpegData(compressionQuality: 0.15)
+    }
+
+    /// Hoisted out of the dialog: two optional-map closures inside a
+    /// LocalizedStringKey interpolation inside a result builder is the
+    /// shape that blows up the type-checker.
+    private var confirmTitle: String {
+        let mine = gross.map { "\($0)" } ?? "—"
+        let theirs = opponentGross.map { "\($0)" } ?? "—"
+        return "Post \(mine) and attest \(theirs)"
     }
 
     private func submit() {

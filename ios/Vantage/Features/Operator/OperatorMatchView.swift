@@ -110,7 +110,7 @@ struct OperatorMatchView: View {
     }
 
     private func flags(_ match: Match) -> some View {
-        SectionCard("Flags", trailing: match.flags.contains { $0.holdsFunds } ? "holding funds" : "informational") {
+        SectionCard("Flags", trailing: match.flags.contains(where: { $0.holdsFunds }) ? "holding funds" : "informational") {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(match.flags) { flag in FlagRow(flag: flag) }
             }

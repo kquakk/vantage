@@ -230,10 +230,6 @@ struct CardRow: View {
     let card: Scorecard?
     let api: VantageAPI
 
-    /// Par per hole on this course, when the caller knows it, so a hole can be
-    /// coloured against par rather than shown as a bare number.
-    var pars: [Int]? = nil
-
     @State private var showPhoto = false
     @State private var showHoles = false
 
@@ -241,7 +237,7 @@ struct CardRow: View {
         VStack(spacing: 0) {
             summary
             if showHoles, let holes = card?.holes, !holes.isEmpty {
-                HoleGrid(holes: holes, pars: pars)
+                HoleGrid(holes: holes)
                     .padding(.top, 10)
             }
         }
@@ -295,11 +291,17 @@ struct CardRow: View {
     }
 }
 
-/// The 18 (or 9) figures as submitted, coloured against par where the course
-/// par is known. Read-only: a posted card cannot be edited.
+/*
+ The 18 (or 9) figures as submitted. Read-only: a posted card cannot be
+ edited.
+
+ Deliberately not coloured against par. A course record carries `totalPar`
+ and no per-hole breakdown, so the only way to shade a hole would be to
+ assume an even par across eighteen — which would mark every par 3 red and
+ every par 5 green on a card that is perfectly ordinary.
+ */
 struct HoleGrid: View {
     let holes: [Int]
-    var pars: [Int]? = nil
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 9)
 
@@ -313,13 +315,13 @@ struct HoleGrid: View {
                             .foregroundStyle(Palette.muted)
                         Text("\(strokes)")
                             .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(tint(index, strokes))
+                            .foregroundStyle(Palette.text)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 3)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(tint(index, strokes).opacity(0.12))
+                            .fill(Palette.surface)
                     )
                 }
             }
@@ -331,15 +333,6 @@ struct HoleGrid: View {
             .font(Typo.caption)
             .foregroundStyle(Palette.muted)
         }
-    }
-
-    private func tint(_ index: Int, _ strokes: Int) -> Color {
-        guard let pars, index < pars.count else { return Palette.text }
-        let delta = strokes - pars[index]
-        if delta <= -1 { return Palette.accent }
-        if delta == 0 { return Palette.text }
-        if delta == 1 { return Palette.amber }
-        return Palette.danger
     }
 }
 

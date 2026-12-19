@@ -59,10 +59,7 @@ struct CreateChallengeView: View {
 
                     kindSection
                     if kind == .direct { opponentSection } else { bandSection }
-                    courseSection
-                    stakeSection
-                    formatSection
-                    deadlineSection
+                    terms
                     if kind == .direct { previewSection }
                     moneySection
                     submit
@@ -94,6 +91,16 @@ struct CreateChallengeView: View {
     }
 
     // MARK: - Sections
+
+    /// The four fixed rows, grouped so the body stays clear of the
+    /// ten-child ViewBuilder ceiling.
+    @ViewBuilder
+    private var terms: some View {
+        courseSection
+        stakeSection
+        formatSection
+        deadlineSection
+    }
 
     private var kindSection: some View {
         SectionCard("Who can take it") {

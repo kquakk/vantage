@@ -404,14 +404,19 @@ struct MatchesPanel: View {
 
     @State private var filter: String = "all"
 
-    private static let filters: [(String, String)] = [
-        ("all", "All"),
-        ("pending_funding", "Funding"),
-        ("live", "Live"),
-        ("awaiting_review", "Review"),
-        ("disputed", "Disputed"),
-        ("settled", "Settled"),
-        ("paid_out", "Paid"),
+    private struct Filter: Identifiable {
+        let id: String
+        let label: String
+    }
+
+    private static let filters: [Filter] = [
+        Filter(id: "all", label: "All"),
+        Filter(id: "pending_funding", label: "Funding"),
+        Filter(id: "live", label: "Live"),
+        Filter(id: "awaiting_review", label: "Review"),
+        Filter(id: "disputed", label: "Disputed"),
+        Filter(id: "settled", label: "Settled"),
+        Filter(id: "paid_out", label: "Paid"),
     ]
 
     private var shown: [Match] {
@@ -424,15 +429,15 @@ struct MatchesPanel: View {
             SectionCard("Filter") {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        ForEach(Self.filters, id: \.0) { value, label in
-                            Button { filter = value } label: {
-                                Text("\(label) \(count(value))")
+                        ForEach(Self.filters) { option in
+                            Button { filter = option.id } label: {
+                                Text("\(option.label) \(count(option.id))")
                                     .font(Typo.caption)
-                                    .foregroundStyle(filter == value ? Palette.ground : Palette.muted)
+                                    .foregroundStyle(filter == option.id ? Palette.ground : Palette.muted)
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 7)
                                     .background(
-                                        Capsule().fill(filter == value ? Palette.accent : Palette.surfaceRaised)
+                                        Capsule().fill(filter == option.id ? Palette.accent : Palette.surfaceRaised)
                                     )
                             }
                             .buttonStyle(.plain)

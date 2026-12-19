@@ -145,7 +145,7 @@ final class DirectoryStore: ObservableObject {
         let wanted = ids
             .compactMap { $0 }
             .filter { !$0.isEmpty && $0 != "system" }
-            .filter { resolved[$0] == nil && !players.contains(where: { known in known.id == $0 }) }
+            .filter { id in resolved[id] == nil && !players.contains(where: { $0.id == id }) }
             .filter { !pending.contains($0) }
 
         guard !wanted.isEmpty else { return }
